@@ -76,4 +76,4 @@ C: B's readable names in the common case, stable across builds so `flang place` 
 
 # Selected answer
 
-Pending.
+**B, without C's hash.** Chosen 2026-12-13. The user's words: "Use B, plain names". A specialized function is named after its specializing arguments in flang syntax, in parameter order: `try_cast(Dash)`, `combo(Leap, Dash)`, `pad(5)`. Names are not shortened however long they get. A function with no `comp` or `impl Trait` parameters keeps its plain name, and a name that is still taken gets ` 2`.

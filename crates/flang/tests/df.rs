@@ -1242,9 +1242,10 @@ fn impl_trait_parameters() {
     ))
     .unwrap_or_else(|e| panic!("{e}"));
     let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
-    // One specialization per concrete type, not per call or per path.
+    // One specialization per concrete type, not per call or per path, named
+    // after it (Question 125).
     assert_eq!(names.iter().filter(|n| n.starts_with("describe")).count(), 2, "{names:?}");
-    for want in ["Circle.area", "Rect.area"] {
+    for want in ["describe(Circle)", "describe(Rect)", "relay(Circle)", "Circle.area", "Rect.area"] {
         assert!(names.contains(&want), "missing `{want}` in {names:?}");
     }
 }
@@ -1270,7 +1271,7 @@ fn impl_trait_operators_and_nesting() {
     ))
     .unwrap_or_else(|e| panic!("{e}"));
     let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
-    for want in ["sum3", "show", "same", "V2.add"] {
+    for want in ["sum3(V2)", "show(V2)", "same(V2)", "V2.add"] {
         assert!(names.contains(&want), "missing `{want}` in {names:?}");
     }
 }
@@ -1290,4 +1291,27 @@ fn impl_trait_errors() {
     // Not allowed outside parameters (yet).
     fails(&call("fn f() -> impl Shape { Circle { r = 1 } }", "f()"), "results (`-> impl Trait`) are decided but not implemented yet");
     fails(&call("fn f() -> DfNum { let s: impl Shape = Circle { r = 1 }; 1 }", "f()"), "`impl Trait` can only be a parameter's type here");
+}
+
+/// Question 125: specializations are named after their `comp` and
+/// `impl Trait` arguments; other functions keep their plain names.
+#[test]
+fn specialization_names() {
+    let lines = handler(&format!(
+        "{SHAPES}
+        fn shout(comp times: i32, comp word: str, p: df.Player) {{ @for i in 0..times {{ p.send(word); }} }}
+        fn pair(a: impl Shape, comp k: i32, b: impl Shape) -> DfNum {{ a.area() + b.area() * df.num(k) }}
+        fn plain(p: df.Player) {{ p.send(\"hi\"); }}
+        fn h(e: df.events.Join) {{
+            shout(2, \"hey\", e.player());
+            shout(3, \"hey\", e.player());
+            let x = pair(Circle {{ r = 1 }}, 4, Rect {{ w = 1, h = 2 }});
+            plain(e.player());
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["shout(2, \"hey\")", "shout(3, \"hey\")", "pair(Circle, 4, Rect)", "plain"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
 }

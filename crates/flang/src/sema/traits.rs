@@ -23,6 +23,14 @@ fn op_trait(op: BinOp) -> (&'static str, &'static str) {
     }
 }
 
+/// The concrete type under any `impl Trait` hidden types.
+pub(super) fn opaque_root(opaques: &[OpaqueInfo], mut t: Ty) -> Ty {
+    while let Ty::Opaque(o) = t {
+        t = opaques[o as usize].concrete;
+    }
+    t
+}
+
 pub(super) const LANG_TRAITS: &[&str] = &["Add", "Sub", "Mul", "Div", "Rem", "Neg", "Equality", "Order"];
 
 /// Whether operators on this type go through traits.
@@ -456,11 +464,8 @@ impl Compiler {
     }
 
     /// The concrete type under any `impl Trait` hidden types.
-    pub(super) fn opaque_root(&self, mut t: Ty) -> Ty {
-        while let Ty::Opaque(o) = t {
-            t = self.opaques[o as usize].concrete;
-        }
-        t
+    pub(super) fn opaque_root(&self, t: Ty) -> Ty {
+        opaque_root(&self.opaques, t)
     }
 
     /// Checks that `concrete` implements every bound; returns the bounds'

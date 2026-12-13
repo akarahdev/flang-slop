@@ -3106,6 +3106,17 @@ impl Compiler {
             _ => f.name(),
         };
         let base = if std { format!("df.{base}") } else { base };
+        // Named after the arguments it is specialized for (Question 125):
+        // `try_cast(Dash)`, `pad(5)`.
+        let mut shown = Vec::new();
+        for ((ty, comp), p) in param_tys.iter().zip(&comp_args).zip(&f.decl.params) {
+            if let Some(v) = comp {
+                shown.push(self.arg_text(v));
+            } else if matches!(p.ty.kind, ExprKind::ImplTrait(_)) {
+                shown.push(self.ty_name(traits::opaque_root(&self.opaques, *ty)));
+            }
+        }
+        let base = if shown.is_empty() { base } else { format!("{base}({})", shown.join(", ")) };
         let mut name = base.clone();
         let mut n = 1;
         while !self.spec_names.insert(name.clone()) {
@@ -3115,6 +3126,15 @@ impl Compiler {
         self.specs.insert(key.clone(), Spec { name: name.clone(), process, func: f.clone(), comp_args, param_tys, ret_ty });
         self.queue.push_back(key);
         Ok(name)
+    }
+
+    /// A compile-time argument as flang writes it, for a specialization's name.
+    fn arg_text(&self, v: &Val) -> String {
+        match v {
+            Val::Str(s) => format!("{s:?}"),
+            Val::Opaque(_, v) => self.arg_text(v),
+            v => self.display(v),
+        }
     }
 
     // ---- builtins ----------------------------------------------------------
