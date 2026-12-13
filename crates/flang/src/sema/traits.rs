@@ -398,25 +398,26 @@ impl Compiler {
     /// witnesses, and nothing else.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn opaque_param(&mut self, f: &Rc<FuncVal>, idx: usize, bounds: &[Expr], fenv: &Env, concrete: Ty, pname: &str, span: Span) -> R<Ty> {
-        let key = format!("{:?}|{idx}|{concrete:?}", f.id());
+        // The argument may itself be an `impl Trait` value passed on: its
+        // bounds are checked against what it shows, but the new hidden type
+        // stands for the innermost concrete type, so the callee is compiled
+        // once per concrete type however the value got there.
+        let root = self.opaque_root(concrete);
+        let key = format!("{:?}|{idx}|{root:?}", f.id());
         if let Some(&o) = self.opaque_ids.get(&key) {
+            self.opaque_bounds(f, bounds, fenv, concrete, pname, span)?;
             return Ok(Ty::Opaque(o));
         }
-        self.resolve_impls()?;
-        let mut names = Vec::new();
-        let mut found: Vec<usize> = Vec::new();
-        for b in bounds {
-            let (tid, given) = self.trait_ref(b, fenv)?;
-            let args = self.trait_args(tid, given.unwrap_or_default(), concrete, b.span)?;
-            let shown = self.impl_name(tid, &args, concrete);
-            let Some(i) = (0..self.impls.len()).find(|&i| self.impls[i].self_ty == concrete && self.impls[i].trait_id == tid && self.impls[i].args == args) else {
-                let d = Diag::error(span, format!("`{}` does not implement {shown}, which parameter `{pname}` of `{}` requires", self.ty_name(concrete), f.name()))
-                    .note("an `impl Trait` parameter accepts any type implementing the trait (Question 113)");
-                return Err(Ctrl::Err(d));
-            };
-            names.push(shown.trim_matches('`').to_owned());
-            found.push(i);
+        let (names, mut found) = self.opaque_bounds(f, bounds, fenv, concrete, pname, span)?;
+        // The innermost type's implementations of the same traits.
+        for i in found.iter_mut() {
+            let (tid, args) = (self.impls[*i].trait_id, self.impls[*i].args.clone());
+            let args: Vec<Ty> = args.into_iter().map(|t| if t == concrete { root } else { t }).collect();
+            if let Some(j) = (0..self.impls.len()).find(|&j| self.impls[j].self_ty == root && self.impls[j].trait_id == tid && self.impls[j].args == args) {
+                *i = j;
+            }
         }
+        let concrete = root;
         // Required traits come along (Question 094).
         let mut k = 0;
         while k < found.len() {
@@ -454,6 +455,36 @@ impl Compiler {
         Ok(opaque)
     }
 
+    /// The concrete type under any `impl Trait` hidden types.
+    pub(super) fn opaque_root(&self, mut t: Ty) -> Ty {
+        while let Ty::Opaque(o) = t {
+            t = self.opaques[o as usize].concrete;
+        }
+        t
+    }
+
+    /// Checks that `concrete` implements every bound; returns the bounds'
+    /// names and `concrete`'s implementations of them.
+    #[allow(clippy::too_many_arguments)]
+    fn opaque_bounds(&mut self, f: &Rc<FuncVal>, bounds: &[Expr], fenv: &Env, concrete: Ty, pname: &str, span: Span) -> R<(Vec<String>, Vec<usize>)> {
+        self.resolve_impls()?;
+        let mut names = Vec::new();
+        let mut found: Vec<usize> = Vec::new();
+        for b in bounds {
+            let (tid, given) = self.trait_ref(b, fenv)?;
+            let args = self.trait_args(tid, given.unwrap_or_default(), concrete, b.span)?;
+            let shown = self.impl_name(tid, &args, concrete);
+            let Some(i) = (0..self.impls.len()).find(|&i| self.impls[i].self_ty == concrete && self.impls[i].trait_id == tid && self.impls[i].args == args) else {
+                let d = Diag::error(span, format!("`{}` does not implement {shown}, which parameter `{pname}` of `{}` requires", self.ty_name(concrete), f.name()))
+                    .note("an `impl Trait` parameter accepts any type implementing the trait (Question 113)");
+                return Err(Ctrl::Err(d));
+            };
+            names.push(shown.trim_matches('`').to_owned());
+            found.push(i);
+        }
+        Ok((names, found))
+    }
+
     /// Before calling member `member` of implementation `i`: when `i` is a
     /// hidden type's, the witness receives concrete values, and its result
     /// is hidden again where the trait's signature returns `Self`.
@@ -476,10 +507,7 @@ impl Compiler {
         };
         // The witnesses are the innermost concrete type's, when an `impl
         // Trait` value is passed on to another `impl Trait` parameter.
-        let mut concrete = self.opaques[o as usize].concrete;
-        while let Ty::Opaque(inner) = concrete {
-            concrete = self.opaques[inner as usize].concrete;
-        }
+        let concrete = self.opaque_root(self.opaques[o as usize].concrete);
         self.reveal = Some(Reveal { opaque, concrete, hide_result: ret == opaque });
         Ok(())
     }

@@ -1231,15 +1231,18 @@ fn impl_trait_parameters() {
         fn describe(p: df.Player, s: impl Shape) {{
             p.send(\"{{s.area()}} {{s.double_area()}} {{s.(Shape).area()}}\");
         }}
+        // Passed on: `describe` sees a `Circle` either way.
+        fn relay(p: df.Player, s: impl Shape) {{ describe(p, s); }}
         fn h(e: df.events.Join) {{
             describe(e.player(), Circle {{ r = df.random(1, 2) }});
             describe(e.player(), Rect {{ w = 2, h = df.random(1, 3) }});
             describe(e.player(), Circle {{ r = 4 }});
+            relay(e.player(), Circle {{ r = 5 }});
         }}"
     ))
     .unwrap_or_else(|e| panic!("{e}"));
     let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
-    // One specialization per concrete type, not per call.
+    // One specialization per concrete type, not per call or per path.
     assert_eq!(names.iter().filter(|n| n.starts_with("describe")).count(), 2, "{names:?}");
     for want in ["Circle.area", "Rect.area"] {
         assert!(names.contains(&want), "missing `{want}` in {names:?}");

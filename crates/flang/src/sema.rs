@@ -750,7 +750,13 @@ impl Compiler {
         }
         Ok(match (v, ty) {
             // Into an `impl Trait` parameter (Question 113).
-            (v, Ty::Opaque(o)) if self.opaques[o as usize].concrete == have => Val::Opaque(ty, Box::new(v)),
+            // An `impl Trait` value passed on is unwrapped to its concrete value first.
+            (mut v, Ty::Opaque(o)) if self.opaques[o as usize].concrete == self.opaque_root(have) => {
+                while let Val::Opaque(_, inner) = v {
+                    v = *inner;
+                }
+                Val::Opaque(ty, Box::new(v))
+            }
             (Val::Str(s), Ty::DfString) => Val::rt(Ty::DfString, DfItem::Txt(s.to_string()), false),
             (Val::Str(s), Ty::DfStyled) => Val::rt(Ty::DfStyled, DfItem::Comp(s.to_string()), false),
             (Val::Rt(Ty::DfString, Opd::Item { item: DfItem::Txt(t), volatile }), Ty::DfStyled) => {
