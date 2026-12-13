@@ -1,6 +1,7 @@
 // Spellbook: a test of `impl Trait` parameters (Question 113).
-// Right-click casts Dash, left-click casts Mend, sneaking casts a combo
-// (Leap, then Dash), and jumping regains mana.
+// Joining gives you a wand. Holding it, right-click casts Dash, left-click
+// casts Mend, sneaking casts a combo (Leap, then Dash), and jumping regains
+// mana. (Minecraft sends no right-click in the air with an empty hand.)
 // Build with `flang build examples/spellbook.fl --place` (or `--send`).
 comp df = @import("df");
 
@@ -22,7 +23,9 @@ comp Dash = struct {
         fn name(self: Self) -> DfString { "Dash" }
         fn cost(self: Self) -> DfNum { self.power * 2 }
         fn cast(self: Self, p: df.Player) {
-            p.launch_forward(self.power);
+            // Flat, so looking down at a block does not push you into it.
+            p.launch_up(0.4);
+            p.launch_forward_flat(self.power);
             p.play_sound(df.sound("entity.blaze.shoot"));
         }
     }
@@ -84,6 +87,13 @@ fn show(p: df.Player) {
 fn on_join(e: df.events.Join) {
     let p = e.player();
     mana.set(p, max_mana);
+    let mut wand = df.item("blaze_rod");
+    wand.set_name("<gold><b>Wand");
+    wand.add_lore_line("<gray>Right-click: Dash");
+    wand.add_lore_line("<gray>Left-click: Mend");
+    wand.add_lore_line("<gray>Sneak: Leap + Dash");
+    p.clear_inventory();
+    p.give(wand);
     p.send("<gold>Spellbook! <gray>Right-click: Dash. Left-click: Mend. Sneak: combo. Jump: regain mana.");
     show(p);
 }

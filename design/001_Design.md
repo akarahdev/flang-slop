@@ -258,5 +258,6 @@
 - [122: Does `dyn Trait` implement `Trait`?](122_Dyn_implements_its_trait.md)
 - [123: Can a trait with parameters or associated types be `dyn`?](123_Trait_parameters_in_dyn.md)
 - [124: Are two results of one `-> impl Trait` function the same type?](124_Identity_of_impl_Trait_results.md)
+- [125: What is the DiamondFire function called when one flang function compiles to several?](125_Names_of_specialized_functions.md)
 
 Decisions made in the question files will be reflected here as the language takes shape.
