@@ -220,6 +220,22 @@ pub struct Compiler {
     std_file: Option<crate::source::FileId>,
     /// Set by `df.spawn` for the next `call`: start a process instead of calling.
     spawning: bool,
+    /// Hidden types of `impl Trait` parameters (Question 113), and their
+    /// keys: function, parameter and concrete type.
+    pub opaques: Vec<OpaqueInfo>,
+    opaque_ids: HashMap<String, u32>,
+    /// Set for the next `call` when it is a trait member called through an
+    /// `impl Trait` value: arguments of that hidden type are given to the
+    /// witness as their concrete values, and, when the trait's signature
+    /// returns `Self`, the result is hidden again.
+    reveal: Option<Reveal>,
+}
+
+#[derive(Clone, Copy)]
+struct Reveal {
+    opaque: Ty,
+    concrete: Ty,
+    hide_result: bool,
 }
 
 /// Message of the error a poisoned name produces; never shown.
@@ -327,6 +343,9 @@ impl Compiler {
             let_types: Vec::new(),
             std_file: None,
             spawning: false,
+            opaques: Vec::new(),
+            opaque_ids: HashMap::new(),
+            reveal: None,
         };
         c.unions.push(UnionInfo {
             name: "BuildContext".into(),
@@ -480,6 +499,7 @@ impl Compiler {
             Ty::Union(i) => self.unions[i as usize].name.clone(),
             Ty::DfTarget => "DfTarget".into(),
             Ty::NativeTarget => "NativeTarget".into(),
+            Ty::Opaque(i) => self.opaques[i as usize].name.clone(),
         }
     }
 
@@ -504,6 +524,7 @@ impl Compiler {
             Val::Struct(t, _) | Val::Union(t, _, _) | Val::Rt(t, _) | Val::RtUnion(t, _) | Val::List(t, _) => *t,
             Val::DfTarget => Ty::DfTarget,
             Val::NativeTarget => Ty::NativeTarget,
+            Val::Opaque(t, _) => *t,
         }
     }
 
@@ -530,6 +551,7 @@ impl Compiler {
             Val::Trait(t) => format!("trait#{t}"),
             Val::RtUnion(t, leaves) => format!("rtunion{t:?}[{}]", leaves.iter().map(|l| self.key(l)).collect::<Vec<_>>().join(",")),
             Val::List(t, items) => format!("list{t:?}[{}]", items.iter().map(|l| self.key(l)).collect::<Vec<_>>().join(",")),
+            Val::Opaque(t, v) => format!("opaque{t:?}({})", self.key(v)),
         }
     }
 
@@ -562,6 +584,7 @@ impl Compiler {
             Val::Rt(_, Opd::Cond(_)) => "<runtime bool>".into(),
             Val::Func(f) => format!("fn {}", f.name()),
             Val::List(_, items) => format!("[{}]", items.iter().map(|v| self.display(v)).collect::<Vec<_>>().join(", ")),
+            Val::Opaque(_, v) => self.display(v),
             other => self.key(other),
         }
     }
@@ -726,6 +749,8 @@ impl Compiler {
             return Ok(v);
         }
         Ok(match (v, ty) {
+            // Into an `impl Trait` parameter (Question 113).
+            (v, Ty::Opaque(o)) if self.opaques[o as usize].concrete == have => Val::Opaque(ty, Box::new(v)),
             (Val::Str(s), Ty::DfString) => Val::rt(Ty::DfString, DfItem::Txt(s.to_string()), false),
             (Val::Str(s), Ty::DfStyled) => Val::rt(Ty::DfStyled, DfItem::Comp(s.to_string()), false),
             (Val::Rt(Ty::DfString, Opd::Item { item: DfItem::Txt(t), volatile }), Ty::DfStyled) => {
@@ -752,6 +777,7 @@ impl Compiler {
     /// The runtime leaf types of `ty`, in declaration order.
     fn leaf_types(&self, ty: Ty, out: &mut Vec<Ty>) -> Result<(), String> {
         match ty {
+            Ty::Opaque(o) => self.leaf_types(self.opaques[o as usize].concrete, out),
             Ty::Struct(sid) => {
                 for (_, f) in self.structs[sid as usize].fields.clone() {
                     self.leaf_types(f, out)?;
@@ -806,6 +832,7 @@ impl Compiler {
     /// Rebuild a value of `ty` from runtime leaves.
     fn rebuild(&self, ty: Ty, leaves: &mut impl Iterator<Item = Val>) -> Val {
         match ty {
+            Ty::Opaque(o) => Val::Opaque(ty, Box::new(self.rebuild(self.opaques[o as usize].concrete, leaves))),
             Ty::Struct(sid) => {
                 let fields = self.structs[sid as usize].fields.clone();
                 Val::Struct(ty, Rc::new(fields.into_iter().map(|(_, f)| self.rebuild(f, leaves)).collect()))
@@ -910,6 +937,7 @@ impl Compiler {
 
     fn leaf_paths(&self, ty: Ty, base: &str) -> Vec<String> {
         match ty {
+            Ty::Opaque(o) => self.leaf_paths(self.opaques[o as usize].concrete, base),
             Ty::Struct(sid) => self.structs[sid as usize]
                 .fields
                 .clone()
@@ -934,6 +962,8 @@ impl Compiler {
     /// Flatten a value of type `ty` into code items (materializing conditions).
     fn flatten(&mut self, v: Val, ty: Ty, out: &mut Vec<DfItem>, cx: &mut Cx, span: Span) -> R<()> {
         match (v, ty) {
+            (Val::Opaque(_, v), Ty::Opaque(o)) => self.flatten(*v, self.opaques[o as usize].concrete, out, cx, span),
+            (v, Ty::Opaque(o)) => self.flatten(v, self.opaques[o as usize].concrete, out, cx, span),
             (Val::Struct(_, fields), Ty::Struct(sid)) => {
                 let tys = self.structs[sid as usize].fields.clone();
                 for (f, (_, fty)) in fields.iter().zip(tys) {
@@ -1009,6 +1039,7 @@ impl Compiler {
                 (item, t.df_kind().unwrap_or("any"), place)
             }
             Val::Rt(_, Opd::Cond(c)) => (self.cond_to_var(*c, cx), "num", false),
+            Val::Opaque(_, v) => return self.item_of(*v, cx, span),
             other => {
                 let t = self.ty_of(&other);
                 return err(span, format!("a value of type `{}` cannot be used as a single DiamondFire item", self.ty_name(t)));
@@ -1050,6 +1081,7 @@ impl Compiler {
             }
             Val::RtUnion(t, leaves) => Val::RtUnion(t, Rc::new(leaves.iter().map(|f| self.stabilize(f.clone(), cx)).collect())),
             Val::Union(t, i, Some(p)) => Val::Union(t, i, Some(Box::new(self.stabilize(*p, cx)))),
+            Val::Opaque(t, v) => Val::Opaque(t, Box::new(self.stabilize(*v, cx))),
             other => other,
         }
     }
@@ -1332,6 +1364,10 @@ impl Compiler {
             }
             ExprKind::Builtin(name, args) => self.builtin(name, args, env, cx, span, want),
             ExprKind::Dfir(d) => self.dfir(d, env, cx, span),
+            ExprKind::ImplTrait(_) => err(
+                span,
+                "`impl Trait` can only be a parameter's type here; results (`-> impl Trait`) are decided but not implemented yet, and `let`, fields and collection elements cannot use it (Question 113)",
+            ),
         }
     }
 
@@ -1575,6 +1611,9 @@ impl Compiler {
             return err(field.span, "completion");
         }
         self.record_member_ref(&base, field);
+        if let Val::Opaque(t, _) = &base {
+            return err(field.span, format!("`{}` has no field `{name}`: through `impl Trait`, only the traits' members are usable (Question 113)", self.ty_name(*t)));
+        }
         match &base {
             Val::Type(Ty::Struct(sid)) => self.struct_decl(*sid, name, field.span),
             // `T.from(value)`: the enum option with that value (Question 108).
@@ -2691,6 +2730,17 @@ impl Compiler {
             if !matches!(recv, Val::Type(_)) && self.has_lang_methods(self.ty_of(&recv), name.span)? {
                 return self.call_collection_method(recv, base.span, place, name, args, env, cx, span);
             }
+            if let Val::Opaque(t, _) = &recv
+                && name.name != COMPLETION_SENTINEL
+            {
+                // Only the bound traits' members (Question 113).
+                let t = *t;
+                let found = self.witnesses_named(t, &name.name)?;
+                if found.is_empty() {
+                    return err(name.span, format!("`{}` has no member `{}`: through `impl Trait`, only the traits' members are usable (Question 113)", self.ty_name(t), name.name));
+                }
+                return self.call_witness(recv, base.span, place, false, found, name, args, env, cx, span);
+            }
             if let Some(Ty::Struct(sid)) = Some(self.ty_of(&recv)).filter(|_| !matches!(recv, Val::Type(_))) {
                 let is_field = self.structs[sid as usize].fields.iter().any(|f| f.0 == name.name);
                 if !is_field && name.name != COMPLETION_SENTINEL && !self.structs[sid as usize].is_file {
@@ -2732,6 +2782,16 @@ impl Compiler {
     /// `self_arg` is a method's receiver: its value, its span, and whether it
     /// is a mutable place (for `mut self`, Question 098).
     fn call(&mut self, f: &Rc<FuncVal>, self_arg: Option<(Val, Span, bool)>, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
+        let reveal = self.reveal.take();
+        let v = self.call_inner(f, self_arg, args, env, cx, span, reveal)?;
+        Ok(match reveal {
+            Some(r) if r.hide_result && self.ty_of(&v) == r.concrete => Val::Opaque(r.opaque, Box::new(v)),
+            _ => v,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_inner(&mut self, f: &Rc<FuncVal>, self_arg: Option<(Val, Span, bool)>, args: &[Expr], env: &Env, cx: &mut Cx, span: Span, reveal: Option<Reveal>) -> R<Val> {
         // Taken before the arguments are evaluated, so calls inside them are ordinary.
         let spawn = std::mem::take(&mut self.spawning);
         let decl = f.decl.clone();
@@ -2764,7 +2824,16 @@ impl Compiler {
         let mut borrowed: Vec<(Vec<String>, Span)> = Vec::new();
         let mut read: Vec<(Val, Span)> = Vec::new();
         for (i, p) in decl.params.iter().enumerate() {
-            let pty = self.eval_type(&p.ty, &fenv)?;
+            // `impl Trait` (Question 113): typed from the argument below.
+            let bounds = match &p.ty.kind {
+                ExprKind::ImplTrait(b) => Some(b),
+                _ => None,
+            };
+            let mut pty = match bounds {
+                Some(_) => Ty::Never,
+                None => self.eval_type(&p.ty, &fenv)?,
+            };
+            let want = bounds.is_none().then_some(pty);
             let (v, vspan, place) = if i == 0 && offset == 1 {
                 self_arg.take().unwrap()
             } else {
@@ -2787,9 +2856,26 @@ impl Compiler {
                                 .fix("Mark the argument `mut`", at, "mut "),
                         ));
                     }
-                    _ => (self.expr(a, env, cx, Some(pty))?, a.span, false),
+                    _ => (self.expr(a, env, cx, want)?, a.span, false),
                 }
             };
+            // A trait member called through `impl Trait` gets the concrete value.
+            let v = match (v, reveal) {
+                (Val::Opaque(t, mut inner), Some(r)) if t == r.opaque => {
+                    while let Val::Opaque(_, deeper) = *inner {
+                        inner = deeper;
+                    }
+                    *inner
+                }
+                (v, _) => v,
+            };
+            if let Some(bounds) = bounds {
+                if p.mutable {
+                    return err(p.ty.span, "a `mut` parameter of type `impl Trait` is not supported yet (Questions 098, 113)");
+                }
+                let concrete = self.ty_of(&v);
+                pty = self.opaque_param(f, i, bounds, &fenv, concrete, &p.name.name, vspan)?;
+            }
             if p.mutable {
                 if !place {
                     return Err(Ctrl::Err(
@@ -2987,8 +3073,10 @@ impl Compiler {
         process: bool,
         span: Span,
     ) -> R<String> {
+        // Parameter types differ between calls only through `impl Trait`
+        // (Question 113).
         let key = format!(
-            "{}{:?}|{}",
+            "{}{:?}|{}|{param_tys:?}",
             if process { "process|" } else { "" },
             f.id(),
             comp_args.iter().map(|a| a.as_ref().map(|v| self.key(v)).unwrap_or_default()).collect::<Vec<_>>().join(",")
@@ -3879,7 +3967,9 @@ impl Compiler {
                     _ => continue,
                 };
                 let decl = f.decl.clone();
-                if decl.comp_only || decl.params.iter().any(|p| p.comp) || reached.contains(&f.id()) || !checked.insert(f.id()) {
+                // Functions with `comp` or `impl Trait` parameters are checked through their calls.
+                let generic = decl.params.iter().any(|p| p.comp || matches!(p.ty.kind, ExprKind::ImplTrait(_)));
+                if decl.comp_only || generic || reached.contains(&f.id()) || !checked.insert(f.id()) {
                     continue;
                 }
                 let (diags_before, recovered_before) = (diags.len(), self.recovered.len());

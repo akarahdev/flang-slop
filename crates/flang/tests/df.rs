@@ -1211,3 +1211,80 @@ fn enums_store_their_values() {
     fails("comp E = enum DfString { A = \"a\"; }; fn level(v: DfString) -> DfNum { match v { .A => 5 } }
         fn h(e: df.events.Chat) { e.player().send(\"{level(e.message())}\"); }", "give it the enum type `E`");
 }
+
+const SHAPES: &str = "comp Shape = trait { fn area(self: Self) -> DfNum; inline fn double_area(self: Self) -> DfNum { area(self) * 2 } };
+comp Circle = struct {
+    r: DfNum,
+    impl Shape { fn area(self: Self) -> DfNum { self.r * self.r * 3 } }
+};
+comp Rect = struct {
+    w: DfNum,
+    h: DfNum,
+    impl Shape { fn area(self: Self) -> DfNum { self.w * self.h } }
+};";
+
+/// Question 113: `impl Trait` parameters are specialized per argument type.
+#[test]
+fn impl_trait_parameters() {
+    let lines = handler(&format!(
+        "{SHAPES}
+        fn describe(p: df.Player, s: impl Shape) {{
+            p.send(\"{{s.area()}} {{s.double_area()}} {{s.(Shape).area()}}\");
+        }}
+        fn h(e: df.events.Join) {{
+            describe(e.player(), Circle {{ r = df.random(1, 2) }});
+            describe(e.player(), Rect {{ w = 2, h = df.random(1, 3) }});
+            describe(e.player(), Circle {{ r = 4 }});
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    // One specialization per concrete type, not per call.
+    assert_eq!(names.iter().filter(|n| n.starts_with("describe")).count(), 2, "{names:?}");
+    for want in ["Circle.area", "Rect.area"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+}
+
+/// Operators, required traits, nesting and `Self` results through `impl Trait`.
+#[test]
+fn impl_trait_operators_and_nesting() {
+    let lines = handler(&format!(
+        "{V2}
+        comp Named = trait: df.Equality {{ fn label(self: Self) -> DfString; }};
+        impl Named for V2 {{ fn label(self: Self) -> DfString {{ \"v2\" }} }}
+        fn sum3(a: impl df.Add + df.Mul(DfNum)) -> DfNum {{
+            let b = a + a * 2;
+            show(b)
+        }}
+        fn show(x: impl df.Add) -> DfNum {{ let y = x + x; 1 }}
+        fn same(n: impl Named) -> bool {{ n == n && n.label() == \"v2\" }}
+        fn h(e: df.events.Join) {{
+            let v = V2 {{ x = df.random(1, 2), y = 1 }};
+            let k = sum3(v);
+            if same(v) {{ e.player().send(\"{{k}}\"); }}
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in ["sum3", "show", "same", "V2.add"] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+}
+
+#[test]
+fn impl_trait_errors() {
+    let call = |f: &str, arg: &str| format!("{SHAPES}\n{f}\nfn h(e: df.events.Join) {{ let x = {arg}; }}");
+    // The argument's type must implement the bound.
+    fails(&call("fn f(s: impl Shape) -> DfNum { s.area() }", "f(df.num(1))"), "`DfNum` does not implement `Shape`, which parameter `s` of `f` requires");
+    // Only the trait's members are visible inside.
+    fails(&call("fn f(s: impl Shape) -> DfNum { s.r }", "f(Circle { r = 1 })"), "`impl Shape` has no field `r`");
+    fails(&call("comp Circle2 = struct { r: DfNum, fn grow(self: Self) -> DfNum { self.r } impl Shape { fn area(self: Self) -> DfNum { self.r } } };\nfn f(s: impl Shape) -> DfNum { s.grow() }", "f(Circle2 { r = 1 })"), "`impl Shape` has no member `grow`");
+    // A hidden type is not its concrete type.
+    fails(&call("fn take(c: Circle) -> DfNum { c.r }\nfn f(s: impl Shape) -> DfNum { take(s) }", "f(Circle { r = 1 })"), "expected `Circle`, found `impl Shape`");
+    // Two `impl Trait` parameters are different types, even for one argument type.
+    fails(&format!("{V2}\nfn f(a: impl df.Add, b: impl df.Add) -> DfNum {{ let c = a + b; 1 }}\nfn h(e: df.events.Join) {{ let v = V2 {{ x = 1, y = 2 }}; let k = f(v, v); }}"), "no `+` for `impl Add` and `impl Add`");
+    // Not allowed outside parameters (yet).
+    fails(&call("fn f() -> impl Shape { Circle { r = 1 } }", "f()"), "results (`-> impl Trait`) are decided but not implemented yet");
+    fails(&call("fn f() -> DfNum { let s: impl Shape = Circle { r = 1 }; 1 }", "f()"), "`impl Trait` can only be a parameter's type here");
+}

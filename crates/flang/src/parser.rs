@@ -371,6 +371,16 @@ impl Parser {
             Some(Tok::Bang) => Some(UnOp::Not),
             _ => None,
         };
+        if self.is(&Tok::Impl) {
+            // `impl Trait + Other` (Question 113).
+            self.bump();
+            let mut bounds = vec![self.postfix(true)?];
+            while self.eat(&Tok::Plus) {
+                bounds.push(self.postfix(true)?);
+            }
+            let span = start.to(self.prev_span());
+            return Ok(Expr { kind: ExprKind::ImplTrait(bounds), span });
+        }
         if let Some(op) = op {
             self.bump();
             let value = self.unary(no_struct)?;
