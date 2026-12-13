@@ -177,6 +177,11 @@ pub struct Compiler {
     /// `DfList(T)` and `DfDict(K, V)` (Question 085).
     lang_list: Option<Rc<FuncVal>>,
     lang_dict: Option<Rc<FuncVal>>,
+    /// Method namespaces of built-in runtime types such as `DfItem`, marked
+    /// `@lang("DfItem", struct { ... })`, and whether the std's `@lang` items
+    /// have been looked for yet.
+    lang_methods: HashMap<Ty, u32>,
+    lang_items_done: bool,
     pub lists: Vec<Ty>,
     pub dicts: Vec<(Ty, Ty)>,
     pub clists: Vec<Ty>,
@@ -294,6 +299,8 @@ impl Compiler {
             lang_option_fn: None,
             lang_list: None,
             lang_dict: None,
+            lang_methods: HashMap::new(),
+            lang_items_done: false,
             lists: Vec::new(),
             dicts: Vec::new(),
             clists: Vec::new(),
@@ -1131,10 +1138,21 @@ impl Compiler {
 
     fn complete_members(&mut self, base: &Val) {
         let mut out = Vec::new();
+        // A list, dictionary or built-in value: its `@lang` methods.
+        let rt_methods = match base {
+            Val::Rt(..) => {
+                let ty = self.ty_of(base);
+                match self.has_lang_methods(ty, Span::default()) {
+                    Ok(true) => self.collection_methods(ty, Span::default()).ok(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let (sid, with_fields, methods_only) = match base {
             Val::Type(Ty::Struct(sid)) => (Some(*sid), false, false),
             Val::Struct(Ty::Struct(sid), _) => (Some(*sid), true, false),
-            Val::Rt(..) => (None, false, true),
+            Val::Rt(..) => (rt_methods, false, true),
             _ => (None, false, false),
         };
         let _ = methods_only;
@@ -2670,7 +2688,7 @@ impl Compiler {
             if let Val::List(..) = recv {
                 return self.clist_method(base, recv, name, args, env, span);
             }
-            if !matches!(recv, Val::Type(_)) && Self::is_collection(self.ty_of(&recv)) {
+            if !matches!(recv, Val::Type(_)) && self.has_lang_methods(self.ty_of(&recv), name.span)? {
                 return self.call_collection_method(recv, base.span, place, name, args, env, cx, span);
             }
             if let Some(Ty::Struct(sid)) = Some(self.ty_of(&recv)).filter(|_| !matches!(recv, Val::Type(_))) {
@@ -3158,6 +3176,14 @@ impl Compiler {
                         self.lang_dict = Some(f.clone());
                     }
                     return Ok(Val::Func(f));
+                }
+                // Methods of a built-in runtime type: `@lang("DfItem", struct { ... })`.
+                if let Some(t) = Self::lang_method_type(&which) {
+                    let Val::Type(Ty::Struct(sid)) = self.expr(&args[1], env, &mut Cx::comp(), None)? else {
+                        return err(args[1].span, format!("`@lang(\"{which}\", ...)` marks the struct whose declarations are `{which}`'s methods"));
+                    };
+                    self.lang_methods.insert(t, sid);
+                    return Ok(Val::Type(Ty::Struct(sid)));
                 }
                 if which.as_str() == "Option" {
                     let Val::Func(f) = self.expr(&args[1], env, &mut Cx::comp(), None)? else {

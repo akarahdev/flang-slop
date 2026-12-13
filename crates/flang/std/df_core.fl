@@ -33,49 +33,8 @@ inline fn potion_infinite(comp id: str, amplifier: DfNum) -> DfPotion { @potion(
 inline fn item(comp id: str) -> DfItem { @item(id) }
 inline fn items(comp id: str, comp count: i32) -> DfItem { @item(id, count) }
 
-// An item for a menu (or to give), built step by step; each step is one
-// Set Variable block:
-//
-//     df.icon("anvil").named("<gold>Forge").line("<gray>Buy upgrades").glowing()
-comp Icon = struct {
-    item: DfItem,
-
-    inline fn named(self: Icon, name: DfStyled) -> Icon {
-        Icon { item = @dfir set_var "SetItemName" args(@out(DfItem), self.item, name) }
-    }
-    // Adds a line below the name.
-    inline fn line(self: Icon, text: DfStyled) -> Icon {
-        Icon { item = @dfir set_var "AddItemLore" args(@out(DfItem), self.item, text) }
-    }
-    // The stack size (1-99), shown as a number on the item.
-    inline fn count(self: Icon, n: DfNum) -> Icon {
-        Icon { item = @dfir set_var "SetItemAmount" args(@out(DfItem), self.item, n) }
-    }
-    inline fn glowing(self: Icon) -> Icon {
-        Icon { item = @dfir set_var "SetItemGlowing" args(@out(DfItem), self.item) tags("Glowing" = "Enable") }
-    }
-    // A hidden text tag, read back with `df.item_tag` (or `e.clicked_tag`
-    // in a menu click): say what a menu button does on the button itself.
-    inline fn tag(self: Icon, name: DfString, value: DfString) -> Icon {
-        Icon { item = @dfir set_var "SetItemTag" args(@out(DfItem), self.item, name, value) }
-    }
-    // Hides the lines Minecraft adds to the tooltip (enchantments,
-    // attributes, ...), keeping the name and the lore. ("Hide all" would
-    // hide the lore too: it is a component like the others.)
-    inline fn plain(self: Icon) -> Icon {
-        Icon { item = @dfir set_var "HiddenComponents" args(@out(DfItem), self.item, "minecraft:lore") tags("Hiding Mode" = "Hide all except") }
-    }
-};
-inline fn icon(comp id: str) -> Icon { Icon { item = @item(id) } }
-
-// The text tag `name` of an item (set with `Icon.tag`), or `.None` when the
-// item has no such text tag.
-inline fn item_tag(item: DfItem, name: DfString) -> Option(DfString) {
-    // DiamondFire gives 0 for a missing tag.
-    let raw: DfString = @dfir set_var "GetItemTag" args(@out(DfString), item, name);
-    let tag: Option(DfString) = if @dfir if_var "VarIsType" args(raw) tags("Variable Type" = "String") { .Some(raw) } else { .None };
-    tag
-}
+// `DfItem`'s methods (`set_name`, `add_lore`, ...) are in df_items.fl,
+// generated from the action dump by scripts/gen_df_items.py.
 
 // MiniMessage-styled text from plain text.
 inline fn styled(text: DfString) -> DfStyled { @styled(text) }
@@ -248,10 +207,10 @@ comp Player = struct {
         @dfir player_action "SetInvName" args(title) tags(..default);
         reset_selection();
     }
-    // Shows `icon` in a slot of the open menu (nothing happens without one).
-    inline fn set_menu_item(self: Player, slot: DfNum, icon: Icon) {
+    // Shows `item` in a slot of the open menu (nothing happens without one).
+    inline fn set_menu_item(self: Player, slot: DfNum, item: DfItem) {
         self.select();
-        @dfir player_action "SetMenuItem" args(slot + 1, icon.item);
+        @dfir player_action "SetMenuItem" args(slot + 1, item);
         reset_selection();
     }
     inline fn close_menu(self: Player) {
@@ -259,7 +218,6 @@ comp Player = struct {
         @dfir player_action "CloseInv" tags(..default);
         reset_selection();
     }
-    inline fn give_icon(self: Player, icon: Icon) { self.give(icon.item); }
 
     inline fn remove_boss_bar(self: Player, slot: DfNum) {
         self.select();

@@ -239,6 +239,19 @@ fn analysis_completes_members() {
 }
 
 #[test]
+fn analysis_completes_item_methods() {
+    let src = format!(
+        "comp df = @import(\"df\");
+        fn h(e: df.events.Join) {{ let mut item = df.item(\"stone\"); item.{} }}
+        {BUILD}",
+        flang::sema::COMPLETION_SENTINEL
+    );
+    let (a, _) = analyze_src(&src);
+    let labels: Vec<_> = a.compiler.completion.expect("completion reached").into_iter().map(|c| c.label).collect();
+    assert!(labels.contains(&"set_name".to_owned()) && labels.contains(&"add_lore".to_owned()), "{labels:?}");
+}
+
+#[test]
 fn analysis_checks_functions_build_does_not_reach() {
     let (a, _) = analyze_src("fn lonely(x: DfNum) -> DfNum { x + 1; }");
     assert!(a.diags.iter().any(|d| !d.warning), "expected an error in `lonely`");
@@ -712,13 +725,19 @@ fn compile_time_tables() {
 }
 
 #[test]
-fn menus_and_icons() {
+fn menus_and_items() {
     let lines = handler(
         "fn h(e: df.events.Join) {
             let p = e.player();
             p.open_menu(\"<gold>Shop\", 6);
             let n = df.random(1, 5);
-            p.set_menu_item(4, df.icon(\"anvil\").named(\"<gold>Forge\").line(\"<gray>level {n}\").count(n).glowing().plain());
+            let mut forge = df.item(\"anvil\");
+            forge.set_name(\"<gold>Forge\");
+            forge.add_lore_line(\"<gray>level {n}\");
+            forge.set_count(n);
+            forge.set_glowing();
+            forge.hide_details();
+            p.set_menu_item(4, forge);
             p.close_menu();
         }",
     )
@@ -731,12 +750,13 @@ fn menus_and_icons() {
     // followed by a NUMBER or TEXT value.
     let lines = handler(
         "fn h(e: df.events.ClickMenuSlot) {
-            let tagged = df.icon(\"stone\").tag(\"do\", \"buy\");
+            let mut tagged = df.item(\"stone\");
+            tagged.set_tag(\"do\", \"buy\");
             match e.clicked_tag(\"do\") {
                 .Some(a) => { e.player().send(\"{a}\"); }
                 .None => {}
             }
-            match df.item_tag(tagged.item, \"do\") {
+            match tagged.tag(\"do\") {
                 .Some(a) => { e.player().send(\"{a}\"); }
                 .None => {}
             }
@@ -744,13 +764,38 @@ fn menus_and_icons() {
     )
     .unwrap();
     let text: String = lines.iter().map(pretty).collect();
-    for want in ["\"SetItemTag\" ($~", "\"do\", \"buy\")", "Event Clicked Slot Item", "GetItemTag", "VarIsType"] {
+    for want in ["\"SetItemTag\" ($tagged, $tagged, ", "\"do\", \"buy\")", "Event Clicked Slot Item", "GetItemTag", "VarIsType"] {
         assert!(text.contains(want), "{want}\n{text}");
     }
+    // Changing an item needs a `let mut` variable.
+    let e = handler("fn h(e: df.events.Join) { let item = df.item(\"stone\"); item.set_name(\"x\"); }").unwrap_err();
+    assert!(e.contains("takes `mut self`"), "{e}");
     let e = handler("fn h(e: df.events.Join) { e.player().open_menu(\"x\", 4); }").unwrap_err();
     assert!(e.contains("3 or 6 rows"), "{e}");
     let e = handler("fn h(e: df.events.Join) { _ = e.slot(); }").unwrap_err();
     assert!(e.contains("only the ClickMenuSlot event has a clicked slot"), "{e}");
+}
+
+#[test]
+fn list_literals_build_runtime_lists_where_one_is_expected() {
+    // Question 112: `[...]` where a `DfList(T)` is expected is built at
+    // runtime, runtime elements included, and a plural slot takes the list.
+    let lines = handler(
+        "fn h(e: df.events.Join) {
+            let n = df.random(1, 5);
+            let mut item = df.item(\"stone\");
+            item.add_lore([\"<gray>one\", \"<gray>level {n}\"]);
+            item.add_lore_line(\"<gray>last\");
+            let mut xs: DfList(DfNum) = [];
+            xs.push(n);
+            e.player().give(item);
+        }",
+    )
+    .unwrap();
+    let text: String = lines.iter().map(pretty).collect();
+    for want in ["\"CreateList\" ($~", "styled\"<gray>level %var(", "\"AddItemLore\" ($item, $item, $~", "\"CreateList\" ($xs)", "\"AppendValue\" ($xs, "] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
 }
 
 #[test]

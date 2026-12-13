@@ -348,7 +348,9 @@ fn layout_matches(layout: &[ArgSpec], args: &[(String, bool)]) -> bool {
         let Some((spec, rest)) = layout.split_first() else {
             return args.is_empty();
         };
-        let fits = |a: &(String, bool)| slot_accepts(&spec.ty, &a.0, a.1);
+        // A plural slot also takes a list: DiamondFire spreads its values
+        // over the slot (a varargs argument reads lists, SetItemLoreAction).
+        let fits = |a: &(String, bool)| slot_accepts(&spec.ty, &a.0, a.1) || (spec.plural && a.0 == "list");
         // Skip an optional slot.
         if spec.optional && go(rest, args) {
             return true;

@@ -97,8 +97,16 @@ impl Compiler {
     }
 
     /// The struct whose declarations are the methods of a list or dictionary
-    /// type, made by the std's `@lang` type function.
-    fn collection_methods(&mut self, ty: Ty, span: Span) -> R<u32> {
+    /// type, made by the std's `@lang` type function, or of a built-in type
+    /// marked `@lang("DfItem", struct { ... })`.
+    pub(super) fn collection_methods(&mut self, ty: Ty, span: Span) -> R<u32> {
+        if !Self::is_collection(ty) {
+            self.eval_lang_items(span)?;
+            return match self.lang_methods.get(&ty) {
+                Some(&sid) => Ok(sid),
+                None => err(span, format!("`{}` has no methods", self.ty_name(ty))),
+            };
+        }
         let (f, tys, what) = match ty {
             Ty::DfList(i) => (self.lang_list.clone(), vec![self.lists[i as usize]], "DfList"),
             Ty::DfDict(i) => {
@@ -133,6 +141,10 @@ impl Compiler {
     /// Evaluates every loaded file's `comp X = @lang(...)` declarations, which
     /// are otherwise evaluated only when used by name.
     fn eval_lang_items(&mut self, span: Span) -> R<()> {
+        if self.lang_items_done {
+            return Ok(());
+        }
+        self.lang_items_done = true;
         for sid in 0..self.structs.len() as u32 {
             if !self.structs[sid as usize].is_file {
                 continue;
@@ -157,7 +169,37 @@ impl Compiler {
         matches!(ty, Ty::DfList(_) | Ty::DfDict(_))
     }
 
-    /// `recv.name(args)` on a list or dictionary.
+    /// Built-in runtime types the std may give methods with `@lang`, by name.
+    const LANG_METHOD_TYPES: [(&str, Ty); 9] = [
+        ("DfNum", Ty::DfNum),
+        ("DfString", Ty::DfString),
+        ("DfStyled", Ty::DfStyled),
+        ("DfLocation", Ty::DfLocation),
+        ("DfVector", Ty::DfVector),
+        ("DfSound", Ty::DfSound),
+        ("DfParticle", Ty::DfParticle),
+        ("DfPotion", Ty::DfPotion),
+        ("DfItem", Ty::DfItem),
+    ];
+
+    pub(super) fn lang_method_type(name: &str) -> Option<Ty> {
+        Self::LANG_METHOD_TYPES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+    }
+
+    /// Whether `recv.name(...)` on a value of `ty` calls a method of the std's
+    /// `@lang` namespaces: a list, a dictionary, or a built-in type with one.
+    pub(super) fn has_lang_methods(&mut self, ty: Ty, span: Span) -> R<bool> {
+        if Self::is_collection(ty) {
+            return Ok(true);
+        }
+        if !Self::LANG_METHOD_TYPES.iter().any(|(_, t)| *t == ty) {
+            return Ok(false);
+        }
+        self.eval_lang_items(span)?;
+        Ok(self.lang_methods.contains_key(&ty))
+    }
+
+    /// `recv.name(args)` on a list, a dictionary or a built-in type with methods.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn call_collection_method(&mut self, recv: Val, recv_span: Span, recv_place: bool, name: &Ident, args: &[Expr], env: &Env, cx: &mut Cx, span: Span) -> R<Val> {
         let ty = self.ty_of(&recv);

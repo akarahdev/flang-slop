@@ -478,56 +478,129 @@ fn open_main(p: df.Player) {
 
 fn draw_main(p: df.Player) {
     let s = stats[p];
-    p.set_menu_item(SLOT_STATUS, df.icon("glowstone_dust").named("<gold>{fmt(sparks[p])} sparks")
-        .line("<gray>Each strike: <white>{fmt(s.mult * s.base)}</white> before heat")
-        .line("<gray>Crit: <white>{s.crit_chance}%</white> for <white>x{s.crit_power}")
-        .line("<gray>Falling stars: <white>{s.star_chance}%</white> per strike").plain());
-    p.set_menu_item(SLOT_FORGE, df.icon("anvil").named("<gold><b>Forge")
-        .line("<gray>Upgrades bought with sparks.")
-        .line("<gray>Quenching resets them.").line("").line("<yellow>Click to open").tag(DO, "forge").plain());
-    let temper_icon = if temper_open(p) {
-        df.icon("blaze_powder").named("<aqua><b>Temper").line("<gray>You have <white>{fmt(temper[p])}</white> temper,")
-            .line("<gray>each +2% sparks while unspent.").line("<gray>Reforging resets these upgrades.").line("").line("<yellow>Click to open").tag(DO, "temper")
+    let mut status_item = df.item("glowstone_dust");
+    status_item.set_name("<gold>{fmt(sparks[p])} sparks");
+    status_item.add_lore([
+        "<gray>Each strike: <white>{fmt(s.mult * s.base)}</white> before heat",
+        "<gray>Crit: <white>{s.crit_chance}%</white> for <white>x{s.crit_power}",
+        "<gray>Falling stars: <white>{s.star_chance}%</white> per strike",
+    ]);
+    status_item.hide_details();
+    p.set_menu_item(SLOT_STATUS, status_item);
+    let mut forge_item = df.item("anvil");
+    forge_item.set_name("<gold><b>Forge");
+    forge_item.add_lore([
+        "<gray>Upgrades bought with sparks.",
+        "<gray>Quenching resets them.",
+        "",
+        "<yellow>Click to open",
+    ]);
+    forge_item.set_tag(DO, "forge");
+    forge_item.hide_details();
+    p.set_menu_item(SLOT_FORGE, forge_item);
+    let temper_ok = temper_open(p);
+    let mut temper_item = if temper_ok { df.item("blaze_powder") } else { df.item("gray_dye") };
+    if temper_ok {
+        temper_item.set_name("<aqua><b>Temper");
+        temper_item.add_lore([
+            "<gray>You have <white>{fmt(temper[p])}</white> temper,",
+            "<gray>each +2% sparks while unspent.",
+            "<gray>Reforging resets these upgrades.",
+            "",
+            "<yellow>Click to open",
+        ]);
+        temper_item.set_tag(DO, "temper");
     } else {
-        df.icon("gray_dye").named("<dark_gray>Temper").line("<gray>Quench once to open.")
-    };
-    p.set_menu_item(SLOT_TEMPER, temper_icon.plain());
-    let runes_icon = if runes_open(p) {
-        df.icon("amethyst_shard").named("<light_purple><b>Runes").line("<gray>You have <white>{fmt(starmetal[p])}</white> starmetal,")
-            .line("<gray>each +100% sparks.").line("<gray>Runes are never reset.").line("").line("<yellow>Click to open").tag(DO, "runes")
+        temper_item.set_name("<dark_gray>Temper");
+        temper_item.add_lore_line("<gray>Quench once to open.");
+    }
+    temper_item.hide_details();
+    p.set_menu_item(SLOT_TEMPER, temper_item);
+    let runes_ok = runes_open(p);
+    let mut runes_item = if runes_ok { df.item("amethyst_shard") } else { df.item("gray_dye") };
+    if runes_ok {
+        runes_item.set_name("<light_purple><b>Runes");
+        runes_item.add_lore([
+            "<gray>You have <white>{fmt(starmetal[p])}</white> starmetal,",
+            "<gray>each +100% sparks.",
+            "<gray>Runes are never reset.",
+            "",
+            "<yellow>Click to open",
+        ]);
+        runes_item.set_tag(DO, "runes");
     } else {
-        df.icon("gray_dye").named("<dark_gray>Runes").line("<gray>Reforge once to open.")
-    };
-    p.set_menu_item(SLOT_RUNES, runes_icon.plain());
-    p.set_menu_item(SLOT_STATS, df.icon("book").named("<white><b>Records")
-        .line("<gray>Strikes: <white>{strikes[p]}")
-        .line("<gray>Stars caught: <white>{stars_caught[p]}")
-        .line("<gray>Quenches: <white>{quenches[p]}")
-        .line("<gray>Reforges: <white>{reforges[p]}").plain());
-    let quench_icon = if can_quench(p) {
-        df.icon("water_bucket").named("<aqua><b>Quench").line("<gray>Gain <white>{fmt(quench_gain(p))} temper</white>.")
-            .line("<gray>Resets sparks and forge upgrades.").line("").line("<yellow>Click to quench").glowing().tag(DO, "quench")
+        runes_item.set_name("<dark_gray>Runes");
+        runes_item.add_lore_line("<gray>Reforge once to open.");
+    }
+    runes_item.hide_details();
+    p.set_menu_item(SLOT_RUNES, runes_item);
+    let mut records_item = df.item("book");
+    records_item.set_name("<white><b>Records");
+    records_item.add_lore([
+        "<gray>Strikes: <white>{strikes[p]}",
+        "<gray>Stars caught: <white>{stars_caught[p]}",
+        "<gray>Quenches: <white>{quenches[p]}",
+        "<gray>Reforges: <white>{reforges[p]}",
+    ]);
+    records_item.hide_details();
+    p.set_menu_item(SLOT_STATS, records_item);
+    let quench_ok = can_quench(p);
+    let mut quench_item = if quench_ok { df.item("water_bucket") } else { df.item("bucket") };
+    if quench_ok {
+        quench_item.set_name("<aqua><b>Quench");
+        quench_item.add_lore([
+            "<gray>Gain <white>{fmt(quench_gain(p))} temper</white>.",
+            "<gray>Resets sparks and forge upgrades.",
+            "",
+            "<yellow>Click to quench",
+        ]);
+        quench_item.set_glowing();
+        quench_item.set_tag(DO, "quench");
     } else {
-        df.icon("bucket").named("<aqua>Quench").line("<gray>Earn <white>{fmt(df.big(@num(QUENCH_AT)))}</white> sparks in one run")
-            .line("<gray>to quench them into temper.").line("<gray>This run: <white>{fmt(run_sparks[p])}")
-    };
-    p.set_menu_item(SLOT_QUENCH, quench_icon.plain());
-    let reforge_icon = if can_reforge(p) {
-        df.icon("nether_star").named("<light_purple><b>Reforge").line("<gray>Gain <white>{fmt(reforge_gain(p))} starmetal</white>.")
-            .line("<gray>Resets sparks, temper and both shops.").line("").line("<yellow>Click to reforge").glowing().tag(DO, "reforge")
+        quench_item.set_name("<aqua>Quench");
+        quench_item.add_lore([
+            "<gray>Earn <white>{fmt(df.big(@num(QUENCH_AT)))}</white> sparks in one run",
+            "<gray>to quench them into temper.",
+            "<gray>This run: <white>{fmt(run_sparks[p])}",
+        ]);
+    }
+    quench_item.hide_details();
+    p.set_menu_item(SLOT_QUENCH, quench_item);
+    let reforge_ok = can_reforge(p);
+    let mut reforge_item = if reforge_ok { df.item("nether_star") } else { df.item("iron_nugget") };
+    if reforge_ok {
+        reforge_item.set_name("<light_purple><b>Reforge");
+        reforge_item.add_lore([
+            "<gray>Gain <white>{fmt(reforge_gain(p))} starmetal</white>.",
+            "<gray>Resets sparks, temper and both shops.",
+            "",
+            "<yellow>Click to reforge",
+        ]);
+        reforge_item.set_glowing();
+        reforge_item.set_tag(DO, "reforge");
     } else {
-        df.icon("iron_nugget").named("<light_purple>Reforge").line("<gray>Earn <white>{REFORGE_AT}</white> temper since the last")
-            .line("<gray>reforge to forge it into starmetal.").line("<gray>So far: <white>{fmt(run_temper[p])}")
-    };
-    p.set_menu_item(SLOT_REFORGE, reforge_icon.plain());
-    p.set_menu_item(SLOT_HELP, df.icon("paper").named("<yellow>How to play")
-        .line("<gray>Right-click to strike the anvil.")
-        .line("<gray>Strike fast to build heat: up to x3.")
-        .line("<gray>Heat fades by half each second; strike")
-        .line("<gray>fast or upgrade heat to reach 100: white-hot (x5).")
-        .line("<gray>Sneak to catch a falling star.")
-        .line("<gray>In a shop: left-click buys one level,")
-        .line("<gray>right-click buys as many as you can.").plain());
+        reforge_item.set_name("<light_purple>Reforge");
+        reforge_item.add_lore([
+            "<gray>Earn <white>{REFORGE_AT}</white> temper since the last",
+            "<gray>reforge to forge it into starmetal.",
+            "<gray>So far: <white>{fmt(run_temper[p])}",
+        ]);
+    }
+    reforge_item.hide_details();
+    p.set_menu_item(SLOT_REFORGE, reforge_item);
+    let mut help_item = df.item("paper");
+    help_item.set_name("<yellow>How to play");
+    help_item.add_lore([
+        "<gray>Right-click to strike the anvil.",
+        "<gray>Strike fast to build heat: up to x3.",
+        "<gray>Heat fades by half each second; strike",
+        "<gray>fast or upgrade heat to reach 100: white-hot (x5).",
+        "<gray>Sneak to catch a falling star.",
+        "<gray>In a shop: left-click buys one level,",
+        "<gray>right-click buys as many as you can.",
+    ]);
+    help_item.hide_details();
+    p.set_menu_item(SLOT_HELP, help_item);
 }
 
 // What an effect gives at a level, for the shop's lore.
@@ -556,7 +629,10 @@ fn effect_text(effect: Effect, lv: DfNum) -> DfString {
 // by all shops, so no single code line gets long.
 inline fn draw_shop(p: df.Player, comp table: List(Upgrade), wallet: Big, comp currency: str, comp color: str) {
     @if table.len() > SHOP_MAX { @compile_error("a shop shows at most {SHOP_MAX} upgrades"); }
-    p.set_menu_item(SLOT_STATUS, df.icon("sunflower").named("<{color}>{fmt(wallet)} {currency}").plain());
+    let mut status_item = df.item("sunflower");
+    status_item.set_name("<{color}>{fmt(wallet)} {currency}");
+    status_item.hide_details();
+    p.set_menu_item(SLOT_STATUS, status_item);
     // A runtime loop: one copy of the body for the whole table (Question 103).
     for i in 0..df.num(table.len()) {
         let u = table[i];
@@ -564,7 +640,11 @@ inline fn draw_shop(p: df.Player, comp table: List(Upgrade), wallet: Big, comp c
         draw_upgrade(p, shop_slot(i), u.icon, u.id, u.name, u.desc, lv, u.max, price(u.base, u.growth, lv),
             effect_text(u.effect, lv), effect_text(u.effect, lv + 1), wallet, currency);
     }
-    p.set_menu_item(SLOT_BACK, df.icon("arrow").named("<white>Back").tag(DO, "main").plain());
+    let mut back_item = df.item("arrow");
+    back_item.set_name("<white>Back");
+    back_item.set_tag(DO, "main");
+    back_item.hide_details();
+    p.set_menu_item(SLOT_BACK, back_item);
 }
 
 // One upgrade's item: name and level, a line of description, what it gives
@@ -592,11 +672,23 @@ fn draw_upgrade(p: df.Player, slot: DfNum, icon: DfItem, id: DfString, name: DfS
         "<gray>Cost: <red>{fmt(cost)} {currency} <dark_gray>(you have {fmt(wallet)})"
     };
     let hint: DfStyled = if maxed { "" } else if affordable { "<yellow>Left-click: buy 1 <dark_gray>| <yellow>Right-click: buy max" } else { "<dark_gray>Earn more {currency} to buy this" };
-    let shown = df.Icon { item = icon }.named(title)
-        .line("<dark_gray><i>{desc}").line("").line(now_line).line(next_line).line("").line(cost_line).line(hint)
-        .tag(DO, "buy").tag(UPGRADE, id).plain();
-    let counted = if lv > 0 { shown.count(df.clamp(lv, 1, 99)) } else { shown };
-    p.set_menu_item(slot, if affordable { counted.glowing() } else { counted });
+    let mut shown = icon;
+    shown.set_name(title);
+    shown.add_lore([
+        "<dark_gray><i>{desc}",
+        "",
+        now_line,
+        next_line,
+        "",
+        cost_line,
+        hint,
+    ]);
+    shown.set_tag(DO, "buy");
+    shown.set_tag(UPGRADE, id);
+    shown.hide_details();
+    if lv > 0 { shown.set_count(df.clamp(lv, 1, 99)); }
+    if affordable { shown.set_glowing(); }
+    p.set_menu_item(slot, shown);
 }
 
 fn draw_forge(p: df.Player) { draw_shop(p, FORGE, sparks[p], "sparks", "gold"); }
@@ -619,9 +711,21 @@ fn open_runes(p: df.Player) {
 // "Are you sure?" before a reset; `yes` is the action of the Yes button.
 fn open_confirm(p: df.Player, yes: DfString, title: DfStyled, info: DfStyled) {
     p.open_menu(title, 3);
-    p.set_menu_item(SLOT_YES, df.icon("lime_concrete").named("<green><b>Yes").line(info).tag(DO, yes).plain());
-    p.set_menu_item(13, df.icon("paper").named(info).plain());
-    p.set_menu_item(SLOT_NO, df.icon("red_concrete").named("<red><b>No, go back").tag(DO, "main").plain());
+    let mut yes_item = df.item("lime_concrete");
+    yes_item.set_name("<green><b>Yes");
+    yes_item.add_lore_line(info);
+    yes_item.set_tag(DO, yes);
+    yes_item.hide_details();
+    p.set_menu_item(SLOT_YES, yes_item);
+    let mut info_item = df.item("paper");
+    info_item.set_name(info);
+    info_item.hide_details();
+    p.set_menu_item(13, info_item);
+    let mut no_item = df.item("red_concrete");
+    no_item.set_name("<red><b>No, go back");
+    no_item.set_tag(DO, "main");
+    no_item.hide_details();
+    p.set_menu_item(SLOT_NO, no_item);
 }
 
 // Buys the upgrade with this id from whichever shop has it, then redraws
@@ -651,10 +755,10 @@ inline fn slot_of(comp table: List(Upgrade), id: DfString) -> DfNum {
 fn on_menu_click(e: df.events.ClickMenuSlot) {
     let p = e.player();
     let item = e.clicked_item();
-    match df.item_tag(item, DO) {
+    match item.tag(DO) {
         .Some(action) => {
             if action == "buy" {
-                match df.item_tag(item, UPGRADE) {
+                match item.tag(UPGRADE) {
                     .Some(id) => { buy_by_id(p, id, e.is_right_click()); }
                     .None => {}
                 }

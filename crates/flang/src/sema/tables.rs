@@ -17,6 +17,9 @@ impl Compiler {
 
     /// `[a, b, c]`: every element is known during compilation.
     pub(super) fn list_lit(&mut self, items: &[Expr], env: &Env, cx: &mut Cx, want: Option<Ty>, span: Span) -> R<Val> {
+        if let Some(ty @ Ty::DfList(i)) = want {
+            return self.runtime_list_lit(items, ty, self.lists[i as usize], env, cx);
+        }
         let mut elem = match want {
             Some(Ty::List(i)) => Some(self.clists[i as usize]),
             _ => None,
@@ -42,6 +45,29 @@ impl Compiler {
         };
         let ty = self.clist_ty(elem);
         Ok(Val::List(ty, Rc::new(vals)))
+    }
+
+    /// `[a, b, c]` where a `DfList(T)` is expected: a runtime list, built
+    /// here with Create List (26 values a block, then Append Value). Its
+    /// elements may be runtime values (Question 112).
+    fn runtime_list_lit(&mut self, items: &[Expr], ty: Ty, elem: Ty, env: &Env, cx: &mut Cx) -> R<Val> {
+        let mut stored = Vec::new();
+        for e in items {
+            let v = self.expr(e, env, cx, Some(elem))?;
+            let v = self.coerce(v, elem, e.span)?;
+            let v = self.elem_encode(v, elem, cx, e.span)?;
+            stored.push(self.item_of(v, cx, e.span)?.0);
+        }
+        let list = DfItem::line(cx.temp());
+        if stored.is_empty() {
+            cx.action(set_var("CreateList", vec![list.clone()]));
+        }
+        for (k, chunk) in stored.chunks(26).enumerate() {
+            let mut args = vec![list.clone()];
+            args.extend(chunk.iter().cloned());
+            cx.action(set_var(if k == 0 { "CreateList" } else { "AppendValue" }, args));
+        }
+        Ok(Val::rt(ty, list, false))
     }
 
     /// `xs.len()` and, on a `comp mut` binding, `xs.push(x)`.

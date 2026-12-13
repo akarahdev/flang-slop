@@ -44,11 +44,11 @@ comp PlayerEvent = comp fn(comp name: str, comp df_name: str, comp cancellable: 
             @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked item; this is {name}"); }
             @dfir game_value "Event Clicked Slot Item" target "Default"
         }
-        // A text tag of the clicked item (`Icon.tag`), or `.None` (ClickMenuSlot only).
+        // A text tag of the clicked item (`DfItem.set_tag`), or `.None` (ClickMenuSlot only).
         inline fn clicked_tag(self: Self, tag: DfString) -> Option(DfString) {
             @if name != "ClickMenuSlot" { @compile_error("only the ClickMenuSlot event has a clicked item; this is {name}"); }
             let item: DfItem = @dfir game_value "Event Clicked Slot Item" target "Default";
-            item_tag(item, tag)
+            item.tag(tag)
         }
         // How the slot was clicked: "left", "shift_left", "right",
         // "shift_right", "double_left", "drop", "swap_hotbar", ...
