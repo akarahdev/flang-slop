@@ -1315,3 +1315,73 @@ fn specialization_names() {
         assert!(names.contains(&want), "missing `{want}` in {names:?}");
     }
 }
+
+/// Review of Question 125: `%` would be read as a DiamondFire text code
+/// (`%default`, `%var(...)`) in a Call Function name, so names never hold it.
+#[test]
+fn specialization_names_have_no_percent() {
+    let lines = handler(
+        "fn shout(comp word: str, p: df.Player) { p.send(word); }
+        fn h(e: df.events.Join) { shout(\"%default hi\", e.player()); }",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.iter().all(|n| !n.contains('%')), "{names:?}");
+    assert!(names.contains(&"shout(\"％default hi\")"), "{names:?}");
+    // The call uses the same name as the function it calls.
+    let out = text(&lines);
+    assert!(!out.contains("%default hi\\\")"), "{out}");
+}
+
+/// Review of Question 125: types made by a generic constructor are named as
+/// flang writes them, and strings inside structs keep their quotes.
+#[test]
+fn specialization_names_use_flang_syntax() {
+    let lines = handler(&format!(
+        "{SHAPES}
+        comp Cfg = struct {{ a: i32, b: str }};
+        fn none(comp T: type) -> DfNum {{ 1 }}
+        fn cfg(comp c: Cfg, p: df.Player) {{ p.send(c.b); }}
+        fn h(e: df.events.Join) {{
+            let x = none(df.Option(DfNum));
+            let y = none(df.Option(df.Option(Circle)));
+            let z = none(DfList(df.Option(DfString)));
+            cfg(Cfg {{ a = 1, b = \"x y\" }}, e.player());
+        }}"
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<_> = lines.iter().map(|l| l.name.as_str()).collect();
+    for want in [
+        "none(df.Option(DfNum))",
+        "none(df.Option(df.Option(Circle)))",
+        "none(DfList(df.Option(DfString)))",
+        "cfg(Cfg { a = 1, b = \"x y\" })",
+    ] {
+        assert!(names.contains(&want), "missing `{want}` in {names:?}");
+    }
+    assert!(names.iter().all(|n| !n.contains("<anonymous")), "{names:?}");
+}
+
+/// `comp x: impl Trait` (Question 028) is not implemented: rejected whether
+/// or not the binding is used.
+#[test]
+fn comp_impl_trait_binding_is_rejected() {
+    fails(&format!("{SHAPES}\ncomp api: impl Shape = Circle {{ r = 1 }};\nfn h(e: df.events.Join) {{ }}"), "Question 028");
+}
+
+/// Completion through an `impl Trait` value offers the traits' members.
+#[test]
+fn analysis_completes_impl_trait_members() {
+    let src = format!(
+        "comp df = @import(\"df\");
+        {SHAPES}
+        fn f(s: impl Shape) -> DfNum {{ s.{} }}
+        fn h(e: df.events.Join) {{ let k = f(Circle {{ r = 1 }}); }}
+        {BUILD}",
+        flang::sema::COMPLETION_SENTINEL
+    );
+    let (a, _) = analyze_src(&src);
+    let labels: Vec<_> = a.compiler.completion.expect("completion reached").into_iter().map(|c| c.label).collect();
+    assert!(labels.contains(&"area".to_owned()) && labels.contains(&"double_area".to_owned()), "{labels:?}");
+    assert!(!labels.contains(&"r".to_owned()), "{labels:?}");
+}

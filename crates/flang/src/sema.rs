@@ -229,6 +229,9 @@ pub struct Compiler {
     /// witness as their concrete values, and, when the trait's signature
     /// returns `Self`, the result is hidden again.
     reveal: Option<Reveal>,
+    /// Types made by a generic constructor (`df.Option(DfNum)`): the
+    /// constructor and its arguments, to name specializations (Question 125).
+    generic_types: HashMap<Ty, (Rc<FuncVal>, Vec<Val>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -346,6 +349,7 @@ impl Compiler {
             opaques: Vec::new(),
             opaque_ids: HashMap::new(),
             reveal: None,
+            generic_types: HashMap::new(),
         };
         c.unions.push(UnionInfo {
             name: "BuildContext".into(),
@@ -1215,17 +1219,7 @@ impl Compiler {
             }
             // Methods from the traits it implements, defaults included.
             let _ = self.resolve_impls();
-            for imp in self.impls.iter().filter(|i| i.self_ty == Ty::Struct(sid)) {
-                for (name, f) in &imp.members {
-                    if out.iter().any(|c: &Completion| &c.label == name) {
-                        continue;
-                    }
-                    let text = &self.sources.get(f.decl.span.file).text;
-                    let header = text[f.decl.span.lo as usize..f.decl.body.span.lo as usize].trim().to_owned();
-                    let kind = if f.decl.params.first().is_some_and(|p| p.name.name == "self") { CompletionKind::Method } else { CompletionKind::Function };
-                    out.push(Completion { label: name.clone(), kind, detail: header, def: Some(f.decl.span) });
-                }
-            }
+            self.impl_member_completions(Ty::Struct(sid), &mut out);
         }
         if let Val::Type(Ty::Union(uid)) = base {
             for (name, payload) in &self.unions[*uid as usize].variants {
@@ -1236,12 +1230,35 @@ impl Compiler {
                 out.push(Completion { label: name.clone(), kind: CompletionKind::Variant, detail, def: None });
             }
         }
+        // Through `impl Trait` (Question 113): only the bound traits' members,
+        // which the hidden type's copied impls hold.
+        if let Val::Opaque(t, _) = base {
+            let t = *t;
+            let _ = self.resolve_impls();
+            self.impl_member_completions(t, &mut out);
+        }
         if matches!(base, Val::DfTarget) {
             for (name, detail) in [("handle", "handle(handler: fn(event))"), ("export", "export(function)")] {
                 out.push(Completion { label: name.into(), kind: CompletionKind::Method, detail: detail.into(), def: None });
             }
         }
         self.completion = Some(out);
+    }
+
+    /// The members of `ty`'s trait implementations, defaults included,
+    /// that `out` does not hold yet.
+    fn impl_member_completions(&self, ty: Ty, out: &mut Vec<Completion>) {
+        for imp in self.impls.iter().filter(|i| i.self_ty == ty) {
+            for (name, f) in &imp.members {
+                if out.iter().any(|c: &Completion| &c.label == name) {
+                    continue;
+                }
+                let text = &self.sources.get(f.decl.span.file).text;
+                let header = text[f.decl.span.lo as usize..f.decl.body.span.lo as usize].trim().to_owned();
+                let kind = if f.decl.params.first().is_some_and(|p| p.name.name == "self") { CompletionKind::Method } else { CompletionKind::Function };
+                out.push(Completion { label: name.clone(), kind, detail: header, def: Some(f.decl.span) });
+            }
+        }
     }
 
     fn complete_scope(&mut self, env: &Env) {
@@ -2969,6 +2986,9 @@ impl Compiler {
                     Val::Type(Ty::Union(uid)) if !self.unions[*uid as usize].named => self.unions[*uid as usize].name = label,
                     _ => {}
                 }
+                if let Val::Type(t @ (Ty::Struct(_) | Ty::Union(_))) = &result {
+                    self.generic_types.entry(*t).or_insert_with(|| (f.clone(), vals.iter().map(|(v, _, _)| v.clone()).collect()));
+                }
                 self.type_memo.insert(k, result.clone());
             }
             return Ok(result);
@@ -3100,12 +3120,7 @@ impl Compiler {
         // Methods are named after their struct (`Big.add`), so they read
         // clearly in DF and do not take ordinary functions' names.
         // Standard-library functions are prefixed `df.` for the same reason.
-        let std = Some(f.decl.span.file) == self.std_file;
-        let base = match f.env.0.ns {
-            Some(sid) if !self.structs[sid as usize].is_file => format!("{}.{}", self.structs[sid as usize].name, f.name()),
-            _ => f.name(),
-        };
-        let base = if std { format!("df.{base}") } else { base };
+        let base = self.func_path(f);
         // Named after the arguments it is specialized for (Question 125):
         // `try_cast(Dash)`, `pad(5)`.
         let mut shown = Vec::new();
@@ -3113,10 +3128,14 @@ impl Compiler {
             if let Some(v) = comp {
                 shown.push(self.arg_text(v));
             } else if matches!(p.ty.kind, ExprKind::ImplTrait(_)) {
-                shown.push(self.ty_name(traits::opaque_root(&self.opaques, *ty)));
+                shown.push(self.type_text(*ty));
             }
         }
         let base = if shown.is_empty() { base } else { format!("{base}({})", shown.join(", ")) };
+        // DiamondFire reads `%default`, `%var(...)`, ... in a Call Function
+        // name as text codes when the block runs, so a name never holds `%`:
+        // it becomes the fullwidth `％` (U+FF05), which reads the same.
+        let base = base.replace('%', "\u{FF05}");
         let mut name = base.clone();
         let mut n = 1;
         while !self.spec_names.insert(name.clone()) {
@@ -3128,12 +3147,65 @@ impl Compiler {
         Ok(name)
     }
 
-    /// A compile-time argument as flang writes it, for a specialization's name.
+    /// A function as its specializations are named: methods after their
+    /// struct (`Big.add`), so they read clearly in DF and do not take
+    /// ordinary functions' names, and standard-library functions prefixed
+    /// `df.` for the same reason.
+    fn func_path(&self, f: &FuncVal) -> String {
+        let base = match f.env.0.ns {
+            Some(sid) if !self.structs[sid as usize].is_file => format!("{}.{}", self.structs[sid as usize].name, f.name()),
+            _ => f.name(),
+        };
+        if Some(f.decl.span.file) == self.std_file { format!("df.{base}") } else { base }
+    }
+
+    /// A compile-time argument as flang writes it, for a specialization's
+    /// name (Question 125). Nested strings keep their quotes, so
+    /// `Cfg { b = "x y" }` and a `b` that prints the same do not collide.
     fn arg_text(&self, v: &Val) -> String {
         match v {
             Val::Str(s) => format!("{s:?}"),
             Val::Opaque(_, v) => self.arg_text(v),
+            Val::Type(t) => self.type_text(*t),
+            Val::Struct(t @ Ty::Struct(sid), fields) => {
+                let info = &self.structs[*sid as usize];
+                let fields = info.fields.iter().zip(fields.iter()).map(|((n, _), v)| format!("{n} = {}", self.arg_text(v)));
+                format!("{} {{ {} }}", self.type_text(*t), fields.collect::<Vec<_>>().join(", "))
+            }
+            Val::Union(Ty::Union(uid), i, p) => {
+                let name = &self.unions[*uid as usize].variants[*i].0;
+                match p {
+                    Some(p) => format!(".{name}({})", self.arg_text(p)),
+                    None => format!(".{name}"),
+                }
+            }
+            Val::List(_, items) => format!("[{}]", items.iter().map(|v| self.arg_text(v)).collect::<Vec<_>>().join(", ")),
             v => self.display(v),
+        }
+    }
+
+    /// A type as flang writes it, for a specialization's name (Question 125):
+    /// a type made by a generic constructor is named by the constructor's
+    /// binding and its arguments (`df.Option(DfNum)`), and an `impl Trait`
+    /// parameter's hidden type by its concrete type.
+    fn type_text(&self, ty: Ty) -> String {
+        match ty {
+            Ty::Opaque(_) => self.type_text(traits::opaque_root(&self.opaques, ty)),
+            Ty::Struct(_) | Ty::Union(_) => match self.generic_types.get(&ty) {
+                Some((f, args)) => format!("{}({})", self.func_path(f), args.iter().map(|a| self.arg_text(a)).collect::<Vec<_>>().join(", ")),
+                None => self.ty_name(ty),
+            },
+            Ty::DfList(i) => format!("DfList({})", self.type_text(self.lists[i as usize])),
+            Ty::DfDict(i) => {
+                let (k, v) = self.dicts[i as usize];
+                format!("DfDict({}, {})", self.type_text(k), self.type_text(v))
+            }
+            Ty::List(i) => format!("List({})", self.type_text(self.clists[i as usize])),
+            Ty::EnumTable(i) => {
+                let (k, v) = self.tables[i as usize];
+                format!("EnumTable({}, {})", self.type_text(k), self.type_text(v))
+            }
+            _ => self.ty_name(ty),
         }
     }
 
